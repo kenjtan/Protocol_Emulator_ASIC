@@ -1,8 +1,8 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-/* This testbench just instantiates the module and makes some convenient wires
-   that can be driven / tested by the cocotb test.py.
+/* This testbench instantiates tt_um_sister and exposes its ports
+   so cocotb can drive and verify the SISTER v1.2.1 ASIC.
 */
 module tb ();
 
@@ -23,8 +23,7 @@ module tb ();
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
 
-  // Replace tt_um_example with your module name:
-  tt_um_example user_project (
+  tt_um_sister user_project (
       .ui_in  (ui_in),    // Dedicated inputs
       .uo_out (uo_out),   // Dedicated outputs
       .uio_in (uio_in),   // IOs: Input path
@@ -36,3 +35,5 @@ module tb ();
   );
 
 endmodule
+
+`default_nettype wire

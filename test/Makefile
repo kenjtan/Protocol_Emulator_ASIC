@@ -6,13 +6,29 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+PROJECT_SOURCES = \
+	sram_bb.v \
+	sister_fifo.sv \
+	sister_spi_slave.sv \
+	sister_csr.sv \
+	sister_core.sv \
+	sister_pin_router.sv \
+	sister_sniffer.sv \
+	tt_um_sister.sv
+
+SRAM_MODEL_SOURCES = \
+	$(PWD)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v \
+	$(PWD)/sram_model/RM_IHPSG13_1P_256x16_c2_bm_bist.v
 
 ifneq ($(GATES),yes)
 
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl
+COMPILE_ARGS    += -g2012
+COMPILE_ARGS    += -DSIM
+COMPILE_ARGS    += -DFUNCTIONAL
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+VERILOG_SOURCES += $(SRAM_MODEL_SOURCES)
 
 else
 
@@ -23,6 +39,7 @@ COMPILE_ARGS    += -DFUNCTIONAL
 COMPILE_ARGS    += -DSIM
 VERILOG_SOURCES += $(PDK_ROOT)/ihp-sg13g2/libs.ref/sg13g2_io/verilog/sg13g2_io.v
 VERILOG_SOURCES += $(PDK_ROOT)/ihp-sg13g2/libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v
+VERILOG_SOURCES += $(SRAM_MODEL_SOURCES)
 
 # this gets copied in by the GDS action workflow
 VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
