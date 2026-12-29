@@ -31,6 +31,111 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
+  "//": "SISTER v1.2.2 — 3x RM_IHPSG13_1P_256x16_c2_bm_bist (236.8 x 118.78 um) along bottom edge",
+  "//": "x = 3.36 + n * 11.24 um (n = 24, 56, 88; step 32 = 8 * 44.96 um PDN pitch), y = 26.46 um (7 * 3.78 um)",
+  "//": "Orientation FS puts bottom-edge signal pins on top edge facing the contiguous standard-cell sea.",
+  "MACROS": {
+    "RM_IHPSG13_1P_256x16_c2_bm_bist": {
+      "gds": [
+        "pdk_dir::libs.ref/sg13g2_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"
+      ],
+      "lef": [
+        "pdk_dir::libs.ref/sg13g2_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"
+      ],
+      "lib": {
+        "*_typ_1p20V_25C": [
+          "pdk_dir::libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_typ_1p20V_25C.lib"
+        ],
+        "*_slow_1p08V_125C": [
+          "pdk_dir::libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_slow_1p08V_125C.lib"
+        ],
+        "*_fast_1p32V_m40C": [
+          "pdk_dir::libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"
+        ],
+        "*_fast_1p32V_m55C": [
+          "pdk_dir::libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"
+        ]
+      },
+      "spice": [
+        "pdk_dir::libs.ref/sg13g2_sram/cdl/RM_IHPSG13_1P_256x16_c2_bm_bist.cdl"
+      ],
+      "instances": {
+        "u_sram_p0": {
+          "location": [273.12, 26.46],
+          "orientation": "FS"
+        },
+        "u_sram_p1": {
+          "location": [632.80, 26.46],
+          "orientation": "FS"
+        },
+        "u_sram_cap": {
+          "location": [992.48, 26.46],
+          "orientation": "FS"
+        }
+      }
+    }
+  },
+
+  "pdk::ihp-sg13cmos5l": {
+    "MACROS": {
+      "RM_IHPSG13_1P_256x16_c2_bm_bist": {
+        "gds": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"
+        ],
+        "lef": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"
+        ],
+        "lib": {
+          "*_typ_1p20V_25C": [
+            "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_typ_1p20V_25C.lib"
+          ],
+          "*_slow_1p08V_125C": [
+            "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_slow_1p08V_125C.lib"
+          ],
+          "*_fast_1p32V_m40C": [
+            "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"
+          ],
+          "*_fast_1p32V_m55C": [
+            "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"
+          ]
+        },
+        "spice": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/cdl/RM_IHPSG13_1P_256x16_c2_bm_bist.cdl"
+        ],
+        "instances": {
+          "u_sram_p0": {
+            "location": [273.12, 26.46],
+            "orientation": "FS"
+          },
+          "u_sram_p1": {
+            "location": [632.80, 26.46],
+            "orientation": "FS"
+          },
+          "u_sram_cap": {
+            "location": [992.48, 26.46],
+            "orientation": "FS"
+          }
+        }
+      }
+    }
+  },
+
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "PDN_MACRO_CONNECTIONS": [
+    "u_sram_p0 VPWR VGND VDD! VSS!",
+    "u_sram_p0 VPWR VGND VDDARRAY! VSS!",
+    "u_sram_p1 VPWR VGND VDD! VSS!",
+    "u_sram_p1 VPWR VGND VDDARRAY! VSS!",
+    "u_sram_cap VPWR VGND VDD! VSS!",
+    "u_sram_cap VPWR VGND VDDARRAY! VSS!"
+  ],
+
+  "meta": {
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"
+    }
+  },
+
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
@@ -58,7 +163,10 @@
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
 
-  "FP_PDN_VPITCH": 38.87,
+  "FP_PDN_VPITCH": 44.96,
+  "FP_PDN_VWIDTH": 2.1,
+  "FP_PDN_VSPACING": 3.52,
+  "FP_PDN_VOFFSET": 6.15,
 
   "//": "Clock",
   "RUN_CTS": 1,
