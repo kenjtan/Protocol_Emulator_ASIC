@@ -2,7 +2,7 @@
 
 **SISTER** (*Serial Interface Stress-Testing and Emulation Runner*) is an open-source, reprogrammable digital ASIC for post-silicon validation, serial protocol emulation, nanosecond-accurate fault injection, and simultaneous timestamped event capture.
 
-* **Competition:** Jane Street Protocol Emulator ASIC Competition (Submission Deadline: January 18, 2027)
+
 * **Target Process & Shuttle:** IHP 130nm `SG13CMOS5L` via Tiny Tapeout (March 2027 shuttle)
 * **Die Budget:** `8×4` tiles (32 tiles, \~202 µm × 155 µm per tile, \~1.0 mm² nominal)
 * **Clocking:** Strictly single-clock synchronous design (**60 MHz** target from Tiny Tapeout RP2350 demo board; **48–50 MHz** STA fallback; `rst_n` is the sole chip-wide asynchronous reset)
