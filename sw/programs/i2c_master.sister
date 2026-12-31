@@ -19,8 +19,7 @@
 ;   CAP 0xE4   : Slave clock-stretching exceeded CORE_TIMEOUT (`WAIT_TO` hardware abort)
 ;   IRQ[2] = 1 : Asserted on clock-stretching timeout
 
-    SET PINS, 1 SIDE 1              ; Release SDA=Hi-Z and SCL=Hi-Z before enabling channel
-    SET PINDIRS, 1 SIDE 1           ; Enable SDA router channel (governed by out_od=1)
+    SET PINS, 1 SIDE 1              ; Release SDA=Hi-Z (out_od=1) and SCL=Hi-Z (side_pindir=1)
     JMP idle_frame SIDE 1           ; Enter main transaction loop with bus idle-high
 stretch_to:
     CAP 0xE4 SIDE 1                 ; Stamp I2C clock-stretch WAIT_TO timeout tag

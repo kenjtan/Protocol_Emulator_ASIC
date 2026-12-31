@@ -14,8 +14,7 @@
 ;        - Match (`X == Y`)    : Pulls `SDA = 0` (in-frame ACK), logs `CAP 0xA1`, pushes header.
 ;        - Mismatch (`X != Y`) : Leaves `SDA = Hi-Z` (drops ACK -> NACK=1), logs `CAP 0xD0`.
 
-    SET PINS, 1             ; Release open-drain SDA=Hi-Z
-    SET PINDIRS, 1          ; Enable SDA router channel (out_od=1)
+    SET PINS, 1             ; Release open-drain SDA=Hi-Z (out_od=1 maps d=1 -> uio_oe=0)
     PULL                    ; Load expected 8-bit header (0x00HH) from TX FIFO
     MOV Y, OSR              ; Latch expected target header into Y
 frame_wait:

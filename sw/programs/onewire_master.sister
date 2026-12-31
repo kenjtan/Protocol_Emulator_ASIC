@@ -24,8 +24,7 @@
 ;   CAP 0x11   : 1-Wire Write-Command + Read-Byte sequence completed
 ;   CAP 0x1E   : Fault — no Slave Presence pulse detected (aborts transfer, sets IRQ[3])
 
-    SET PINS, 1             ; Release open-drain DQ=Hi-Z
-    SET PINDIRS, 1          ; Enable DQ router channel (governed by out_od=1)
+    SET PINS, 1             ; Release open-drain DQ=Hi-Z (out_od=1 maps d=1 -> uio_oe=0)
 ow_idle:
     PULL                    ; Wait for 8-bit 1-Wire command in OSR[7:0]
     SET Y, 29               ; 30 * 16 = 480 ticks (48.0 us Overdrive Reset low pulse)
