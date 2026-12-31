@@ -21,3 +21,4 @@ src/runs/
 tt
 gds_render.png
 gds_render_preview.svg
+sw/__pycache__
