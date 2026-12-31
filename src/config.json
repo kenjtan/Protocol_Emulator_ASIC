@@ -16,8 +16,8 @@
   "PL_TARGET_DENSITY_PCT": 60,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
-  "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 20,
+  "//": "The value is in nanoseconds, so 16.66ns == ~60.02MHz (matches clock_hz: 60000000 in info.yaml).",
+  "CLOCK_PERIOD": 16.66,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
@@ -33,10 +33,15 @@
 
   "//": "======== IHP SRAM macros (3x RM_IHPSG13_1P_256x16_c2_bm_bist) ========",
 
-  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator,",
+  "//": "and skip OpenROAD.IRDropReport: OpenROAD PSM flags the VPWR stripes crossing the SRAM LEF's",
+  "//": "Metal4 obstruction bar (y_lef = 39.085..45.205 um, not present in the GDS) as PSM-0043/PSM-0069.",
   "meta": {
     "flow": "Classic",
-    "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "OpenROAD.IRDropReport": null
+    }
   },
 
   "//": "Macro views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram).",

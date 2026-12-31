@@ -10,9 +10,14 @@ src/config_merged.json
 test/sim_build
 test/sim_build_*
 test/__pycache__/
+__pycache__
 test/results.xml
 test/results_*.xml
 test/gate_level_netlist.v
 .venv/
 *:Zone.Identifier
 STAGE1_REPORT.md
+src/runs/
+tt
+gds_render.png
+gds_render_preview.svg
