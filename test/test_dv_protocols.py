@@ -791,16 +791,34 @@ class SimOpenDrainI2CSlave:
                             self.transactions.append((cur_addr7, cur_rw, cur_byte))
 
                     # Optional clock stretching before 9th ACK clock!
-                    if addr_matched and (self.hang_scl or self.stretch_clks > 0):
-                        await self._hold_scl_stretch(self.stretch_clks, forever=self.hang_scl)
+                    if addr_matched and self.hang_scl:
+                        await self._hold_scl_stretch(0, forever=True)
                         if not self.running:
                             break
-                        # If we hung past timeout and were later released, return to IDLE
-                        if state != "SHIFT_BYTE" or self.bus.get_pin(1) == 1:
-                            state = "IDLE"
-                            prev_sda = self.bus.get_pin(0)
-                            prev_scl = self.bus.get_pin(1)
-                            continue
+                        state = "IDLE"
+                        prev_sda = self.bus.get_pin(0)
+                        prev_scl = self.bus.get_pin(1)
+                        continue
+
+                    if addr_matched and self.stretch_clks > 0:
+                        # Hold SCL low for legal stretch window, assert ACK on SDA while SCL is still 0,
+                        # then release SCL so SDA is already stable 0 on the 9th SCL rising edge.
+                        self.bus.set_ext_open_drain(1, True)
+                        for _ in range(max(1, self.stretch_clks - 4)):
+                            if not self.running:
+                                break
+                            await FallingEdge(self.bus.dut.clk)
+                        self.bus.set_ext_open_drain(0, True)
+                        for _ in range(4):
+                            if not self.running:
+                                break
+                            await FallingEdge(self.bus.dut.clk)
+                        self.bus.set_ext_open_drain(1, False)
+                        driving_ack = True
+                        state = "ACK_CLK"
+                        prev_sda = self.bus.get_pin(0)
+                        prev_scl = self.bus.get_pin(1)
+                        continue
 
                     driving_ack = addr_matched
                     self.bus.set_ext_open_drain(0, driving_ack)

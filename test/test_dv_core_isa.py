@@ -195,6 +195,32 @@ async def test_jmp_always_and_rel5_bounds(dut):
     tags = [ev["payload"] for ev in events]
     assert tags == [0x01, 0x10, 0x04, 0x12], f"REL5 boundary jump trace mismatch: {[hex(t) for t in tags]}"
 
+    # Also verify 8-bit PC wraparound (`0xFF -> 0x00` sequential, plus `REL5` wrap across 0x00/0xFF):
+    # Start at pc_start = 253 (0xFD):
+    #   PC=253: CAP 0xFD
+    #   PC=254: JMP ALWAYS, +4   -> (254 + 4) & 0xFF = 2!
+    #   PC=255: CAP 0xFA         -> reached via JMP -4 from PC=3, then sequentially wraps 255 -> 0!
+    #   PC=0  : CAP 0x00
+    #   PC=1  : JMP ALWAYS, 0    -> halt at PC=1
+    #   PC=2  : CAP 0x02
+    #   PC=3  : JMP ALWAYS, -4   -> (3 - 4) & 0xFF = 255!
+    prog_hi = assemble("CAP 0xFD\nJMP ALWAYS, +4\nCAP 0xFA\n")
+    prog_lo = assemble("CAP 0x00\nJMP ALWAYS, 0\nCAP 0x02\nJMP ALWAYS, -4\n")
+    await drv.wr_prog(0, prog_hi, start_addr=253)
+    await drv.wr_prog(0, prog_lo, start_addr=0)
+    await drv.wr_csr(CSR_C0_PIN_CFG2, pack_pin_cfg2(pc_start=253))
+    await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_SW_RST_CORES | CTRL_CAP_CLR)
+    await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_CORE0_EN | CTRL_CAP_EN)
+    await drv.wait_cycles(50)
+    assert ((await drv.rd_csr(CSR_C0_DBG)) & 0xFF) == 1
+    await drv.wr_csr(CSR_GLOBAL_CTRL, 0)
+
+    wptr_wrap = await drv.rd_csr(CSR_CAP_WPTR)
+    tags_wrap = [ev["payload"] for ev in decode_capture(await drv.rd_cap(wptr_wrap))]
+    assert tags_wrap == [0xFD, 0x02, 0xFA, 0x00], (
+        f"8-bit PC wraparound mismatch: expected [0xFD, 0x02, 0xFA, 0x00], got {[hex(t) for t in tags_wrap]}"
+    )
+
 
 @cocotb.test()
 async def test_jmp_x_dec_and_y_dec_post_decrement(dut):
@@ -1098,6 +1124,49 @@ async def test_wait_to_pin_and_irq_polarities_and_infinite_wait(dut):
     tags = [ev["payload"] for ev in decode_capture(await drv.rd_cap(wptr))]
     assert tags == [0x01, 0x02, 0x03, 0x04, 0x05, 0x06]
 
+    # Also verify mid-wait dynamic match under TO_EN=1 (before CORE_TIMEOUT expires) clears prior timeout_flag:
+    # 1. WAIT_TO 1, PIN, 0, 1 times out after 4 ticks (sets timeout_flag=1).
+    # 2. Switch C0_TIMEOUT while stalled? No, use a large C0_TIMEOUT=500 so first WAIT_TO on PIN 0 times out in 500 ticks,
+    #    then second WAIT_TO 1, IRQ, 1, 1 stalls while Host verifies timeout_flag==1 and asserts IRQ 1 mid-wait (< 500 ticks),
+    #    verifying immediate unblock AND timeout_flag cleared to 0!
+    dut.uio_in.value = 0x00
+    await drv.wait_cycles(5)
+    prog_dyn = assemble(
+        """
+        WAIT_TO 1, PIN, 0, 1     ; times out after 500 ticks -> timeout_flag = 1
+        CAP 0x10
+        WAIT_TO 1, IRQ, 1, 1     ; stalls with TO_EN=1; Host asserts IRQ 1 mid-wait -> clears timeout_flag <= 0!
+        JMP TIMEOUT, bad_dyn
+        CAP 0x20
+    halt_dyn:
+        JMP halt_dyn
+    bad_dyn:
+        CAP 0xEE
+        JMP halt_dyn
+        """
+    )
+    await drv.wr_prog(0, prog_dyn)
+    await drv.wr_csr(CSR_C0_TIMEOUT, 1000)
+    await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_SW_RST_CORES | CTRL_CAP_CLR)
+    await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_CORE0_EN | CTRL_CAP_EN)
+
+    # First WAIT_TO times out after 1000 ticks (2000 sys-clks at CLKDIV=2).
+    # At 2040 sys-clks, 2nd WAIT_TO is ~20 ticks into its 1000-tick (2000 sys-clk) budget;
+    # rd_csr (~492 sys-clks) + wr_csr (~396 sys-clks) completes around ~460/1000 ticks (well mid-wait!).
+    await drv.wait_cycles(2040)
+    stat_mid_wait = await drv.rd_csr(CSR_GLOBAL_STATUS)
+    assert (stat_mid_wait & STAT_C0_TIMEOUT) != 0, f"Expected timeout_flag=1 entering 2nd WAIT_TO, got 0x{stat_mid_wait:04X}"
+
+    # Assert IRQ 1 well before the 2nd 1000-tick timeout expires -> normal match clears timeout_flag <= 0!
+    await drv.wr_csr(CSR_IRQ_CTRL, 0x0002)
+    await drv.wait_cycles(25)
+    stat_cleared = await drv.rd_csr(CSR_GLOBAL_STATUS)
+    assert (stat_cleared & STAT_C0_TIMEOUT) == 0, f"Mid-wait match must clear timeout_flag<=0, got 0x{stat_cleared:04X}"
+    await drv.wr_csr(CSR_GLOBAL_CTRL, 0)
+    wptr_dyn = await drv.rd_csr(CSR_CAP_WPTR)
+    tags_dyn = [ev["payload"] for ev in decode_capture(await drv.rd_cap(wptr_dyn))]
+    assert tags_dyn == [0x10, 0x20], f"Mid-wait match trace mismatch: {[hex(t) for t in tags_dyn]}"
+
 
 @cocotb.test()
 async def test_wait_to_exact_core_timeout_ticks(dut):
@@ -1205,21 +1274,30 @@ async def test_fifo_pull_block_and_noblock(dut):
     await drv.wr_csr(CSR_C0_CLKDIV, 2)
     await drv.wr_csr(CSR_CAP_CTRL, 0)
 
-    # Keep `bad_mid` at PC=15 so every error branch is well within REL5 (-16..+15)
+    # Preload [0x1234, 0xBEEF] before enabling Core 0 so both words are already in TX FIFO:
+    # 1. PULL BLOCK pops 0x1234 (rx[0] = 0x1234).
+    # 2. SET X, 0x1B; PULL NOBLOCK with non-empty TX FIFO pops 0xBEEF (NOT X!) -> rx[1] = 0xBEEF.
+    # 3. Drain OSR (16 bits -> osr_cnt == 0), then PULL NOBLOCK on empty TX FIFO loads X (0x001B) -> OSR
+    #    and resets osr_cnt <= 16 (rx[2] = 0x001B, verified by 15+1 shifts + JMP OSR_EMPTY).
+    # 4. PULL BLOCK on empty TX FIFO stalls at `stall_pull` until Host pushes 0xCAFE (rx[3] = 0xCAFE).
     src = """
         PULL BLOCK
         MOV ISR, OSR
         PUSH              ; rx[0] = 0x1234
+        SET X, 0x1B
+        PULL NOBLOCK      ; TX has 0xBEEF -> must pop 0xBEEF (NOT X)!
+        MOV ISR, OSR
+        PUSH              ; rx[1] = 0xBEEF
+
         OUT NULL, 8
         OUT NULL, 8
         JMP OSR_EMPTY, drained1
         JMP bad_mid
     drained1:
-        SET X, 0x1B
         PULL NOBLOCK      ; TX empty -> loads X (0x001B) -> OSR, resets osr_cnt <= 16!
         JMP OSR_EMPTY, bad_mid
         MOV ISR, OSR
-        PUSH              ; rx[1] = 0x001B
+        PUSH              ; rx[2] = 0x001B
         JMP check_cnt
 
     bad_mid:
@@ -1239,12 +1317,9 @@ async def test_fifo_pull_block_and_noblock(dut):
     nb_cnt_ok:
         CAP 0x01
     stall_pull:
-        PULL BLOCK        ; TX empty -> stalls until Host pushes [0xCAFE, 0xBEEF]
+        PULL BLOCK        ; TX empty -> stalls until Host pushes 0xCAFE
         MOV ISR, OSR
-        PUSH              ; rx[2] = 0xCAFE
-        PULL NOBLOCK      ; TX non-empty -> pops 0xBEEF (does NOT load X)
-        MOV ISR, OSR
-        PUSH              ; rx[3] = 0xBEEF
+        PUSH              ; rx[3] = 0xCAFE
         CAP 0x02
     halt:
         JMP halt
@@ -1253,16 +1328,16 @@ async def test_fifo_pull_block_and_noblock(dut):
 
     await drv.wr_prog(0, prog)
     await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_SW_RST_CORES | CTRL_CAP_CLR)
-    await drv.push_tx(0, 0x1234)
+    await drv.push_tx(0, [0x1234, 0xBEEF])
     await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_CORE0_EN | CTRL_CAP_EN)
 
-    await drv.wait_cycles(65)
+    await drv.wait_cycles(75)
     dbg_stalled = await drv.rd_csr(CSR_C0_DBG)
     assert (dbg_stalled & 0xFF) == labels["stall_pull"], (
         f"Expected Core 0 stalled on PULL BLOCK at PC={labels['stall_pull']}, got PC={dbg_stalled & 0xFF}"
     )
 
-    await drv.push_tx(0, [0xCAFE, 0xBEEF])
+    await drv.push_tx(0, 0xCAFE)
     await drv.wait_cycles(40)
 
     rx = await drv.pop_rx(0, 4)
@@ -1271,8 +1346,8 @@ async def test_fifo_pull_block_and_noblock(dut):
     wptr = await drv.rd_csr(CSR_CAP_WPTR)
     tags = [ev["payload"] for ev in decode_capture(await drv.rd_cap(wptr))]
     assert tags == [0x01, 0x02], f"PULL BLOCK/NOBLOCK unexpected CAP tags: {[hex(t) for t in tags]}"
-    assert rx == [0x1234, 0x001B, 0xCAFE, 0xBEEF], (
-        f"PULL BLOCK/NOBLOCK RX mismatch: expected [0x1234, 0x001B, 0xCAFE, 0xBEEF], got {[hex(w) for w in rx]}"
+    assert rx == [0x1234, 0xBEEF, 0x001B, 0xCAFE], (
+        f"PULL BLOCK/NOBLOCK RX mismatch: expected [0x1234, 0xBEEF, 0x001B, 0xCAFE], got {[hex(w) for w in rx]}"
     )
 
 
@@ -1974,3 +2049,159 @@ async def test_zero_jitter_branching_clkdiv_ge_2(dut):
             f"Sniffer timestamp branch jitter detected (raw_clkdiv={raw_clkdiv}, DELAY={dly}): "
             f"taken/untaken dt_cycles differed: {jmp_dts}"
         )
+
+
+# ==============================================================================
+# 10. Core 1 (`u_core1`) Full ISA Parity & `PIN_OWNER` (`00/01/10/11`) Isolation
+# ==============================================================================
+
+
+@cocotb.test()
+async def test_core1_full_isa_and_pin_router_parity(dut):
+    """Verify `u_core1` CSR/ISA/FIFO/timeout wiring independence from `u_core0` and `PIN_OWNER` `00/01/10/11`."""
+    drv = await init_dut(dut)
+
+    # Set deliberately contrasting Core 0 CSRs so any cross-wired C0/C1 port would immediately fail:
+    await drv.wr_csr(CSR_C0_CLKDIV, 11)
+    await drv.wr_csr(CSR_C0_TIMEOUT, 999)
+    await drv.wr_csr(CSR_C0_PIN_CFG1, pack_pin_cfg1(out_base=0, set_base=0, side_base=0, in_base=0, jmp_pin=0))
+    await drv.wr_csr(CSR_C0_PIN_CFG2, pack_pin_cfg2(shift_dir=0, side_en=0, set_w=1, out_w=1, pc_start=0))
+
+    # Configure Core 1 with distinct bases/widths/pc_start:
+    # - jmp_pin = 6, in_base = 5, out_base = 4, set_base = 2, side_base = 7
+    # - shift_dir = 1 (LSB-first), side_en = 1, set_w = 2, out_w = 2, pc_start = 0x30
+    await drv.wr_csr(CSR_C1_CLKDIV, 2)
+    await drv.wr_csr(CSR_C1_TIMEOUT, 4)
+    await drv.wr_csr(
+        CSR_C1_PIN_CFG1,
+        pack_pin_cfg1(out_base=4, set_base=2, side_base=7, in_base=5, jmp_pin=6),
+    )
+    await drv.wr_csr(
+        CSR_C1_PIN_CFG2,
+        pack_pin_cfg2(shift_dir=1, side_en=1, side_pindir=0, out_od=0, set_w=2, out_w=2, pc_start=0x30),
+    )
+    await drv.wr_csr(CSR_CAP_CTRL, 0)
+
+    # Configure PIN_OWNER with all 4 ownership codes across uio[7:0]:
+    # - uio[0]: 00 (Disabled/Hi-Z)
+    # - uio[1]: 01 (Core 0)
+    # - uio[2]: 10 (Core 1, set_base=2)
+    # - uio[3]: 11 (Reserved/Hi-Z -- even though Core 1 set_w=2 covers uio[3:2], bit 3 must stay Hi-Z!)
+    # - uio[4]: 10 (Core 1, out_base=4)
+    # - uio[5]: 10 (Core 1, out_base+1=5)
+    # - uio[6]: 00 (Disabled/Hi-Z, external input for jmp_pin=6)
+    # - uio[7]: 10 (Core 1, side_base=7)
+    pin_owner = (
+        (0b00 << 0)
+        | (0b01 << 2)
+        | (0b10 << 4)
+        | (0b11 << 6)
+        | (0b10 << 8)
+        | (0b10 << 10)
+        | (0b00 << 12)
+        | (0b10 << 14)
+    )
+    await drv.wr_csr(CSR_PIN_OWNER, pin_owner)
+
+    # Drive external uio_in = 0x61 (0110_0001 -> bit 6 = 1 for jmp_pin=6; rotr8(0x61, 5) = 0x0B)
+    dut.uio_in.value = 0x61
+    await drv.wait_cycles(5)
+
+    # Core 0 simultaneously tries to drive ALL 8 pins high (only uio[1] is owned by Core 0!)
+    prog_c0 = assemble(
+        """
+        PULL
+        OUT PINDIRS, 8
+        MOV X, ~NULL
+        MOV PINS, X
+    halt0:
+        JMP halt0
+        """
+    )
+    await drv.wr_csr(CSR_C0_PIN_CFG2, pack_pin_cfg2(out_w=8))
+    await drv.wr_prog(0, prog_c0, start_addr=0)
+
+    # Core 1 exercises JMP PIN, IN, OUT, SET, MOV, FIFO, WAIT_TO timeout (STAT_C1_TIMEOUT), SIDE, and CAP:
+    src_c1 = """
+        ; Enable side_base=7 pindir by temporarily... wait: set_base=2, out_base=4;
+        ; let's test side_pindir=1 on side_base=7 (open-drain SIDE needs no PINDIRS[7]!) or drive uio[5:4] & uio[3:2]:
+        SET PINDIRS, 0x3 SIDE 0       ; drives uio[3:2] pindir=1 (uio[3] is 11=Reserved/Hi-Z -> blocked!)
+        SET PINS, 0x3 SIDE 0          ; drives uio[2]=1 (uio[3] blocked)
+        PULL BLOCK SIDE 0             ; pops 0x56A3
+        OUT PINDIRS, 2 SIDE 0         ; LSB-first low 2b of 0xA3 = 0b11 -> uio[5:4] pindir=1; OSR=0x15A8
+        OUT PINS, 2 SIDE 0            ; low 2b of 0x15A8 = 0b00 -> wait: 0x56A3 >> 2 = 0x15A8 (low 2b=00); let's use 0x56AF -> >>2 = 0x15AB (low 2b=0b11->0b10 with 0x56AB: 0b10_11 -> >>2 = 0b10)!
+        JMP PIN==1, pin_ok SIDE 0     ; jmp_pin=6 is 1 -> TAKEN!
+        CAP 0xEE SIDE 0
+    pin_ok:
+        IN PINS, 8 SIDE 0             ; shift_dir=1, in_base=5 -> rotr8(0x61, 5)<<8? Wait: uio_in is external 0x61!
+        IN ZERO, 8 SIDE 0             ; right-aligns rotated uio_in byte into ISR[7:0]!
+        PUSH BLOCK SIDE 0             ; rx1[0] = rotr8(0x61, 5) = 0x000B!
+        MOV X, ::OSR SIDE 0           ; bit-reverse OSR
+        MOV ISR, X SIDE 0
+        PUSH BLOCK SIDE 0             ; rx1[1] = bitrev16(OSR)
+        SET X, 0x19 SIDE 0            ; C1_DBG[15:8] must show 0x19!
+        WAIT_TO 0, PIN, 6, 1 SIDE 0   ; uio_in[6]==1 != 0 -> times out in 4 ticks, setting GLOBAL_STATUS[7]!
+        JMP TIMEOUT, to_ok SIDE 0
+        CAP 0xEF SIDE 0
+    to_ok:
+        CAP 0xC1 SIDE 0               ; side_pindir=1 + SIDE 0 pulls uio[7] low (uio_oe[7]=1, uio_out[7]=0)!
+    halt1:
+        JMP halt1 SIDE 0
+    """
+    prog_c1, labels_c1 = assemble_with_labels(src_c1)
+    await drv.wr_csr(
+        CSR_C1_PIN_CFG2,
+        pack_pin_cfg2(shift_dir=1, side_en=1, side_pindir=1, out_od=0, set_w=2, out_w=2, pc_start=0x30),
+    )
+    await drv.wr_prog(1, prog_c1, start_addr=0x30)
+
+    await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_SW_RST_CORES | CTRL_CAP_CLR)
+    await drv.push_tx(0, 0xFFFF)
+    await drv.push_tx(1, 0x56AB)  # low 2b = 0b11 (PINDIRS=3), next 2b = 0b10 (PINS=2 -> uio[5]=1, uio[4]=0), OSR rem = 0x056A
+    await drv.wr_csr(CSR_GLOBAL_CTRL, CTRL_CORE0_EN | CTRL_CORE1_EN | CTRL_CAP_EN)
+    await drv.wait_cycles(120)
+
+    # Check uo_out: CORE0_ACTIVE (bit 1), CORE1_ACTIVE (bit 2), C1_RX_VALID (bit 5) must all be 1!
+    uo = int(dut.uo_out.value)
+    assert (uo & UO_CORE0_ACTIVE) != 0 and (uo & UO_CORE1_ACTIVE) != 0
+    assert (uo & UO_C1_RX_VALID) != 0, f"Expected C1_RX_VALID (uo_out[5]) == 1, got uo_out=0x{uo:02X}"
+
+    # Check GLOBAL_STATUS: Core 1 timeout (bit 7) == 1, Core 0 timeout (bit 6) == 0, c1_rx_empty (bit 3) == 0
+    stat = await drv.rd_csr(CSR_GLOBAL_STATUS)
+    assert (stat & STAT_C1_TIMEOUT) != 0, f"Expected Core 1 timeout bit 7 == 1, got status=0x{stat:04X}"
+    assert (stat & STAT_C0_TIMEOUT) == 0, f"Expected Core 0 timeout bit 6 == 0, got status=0x{stat:04X}"
+    assert (stat & STAT_C1_RX_EMPTY) == 0
+
+    # Check C1_DBG: PC == 0x30 + labels_c1["halt1"], X[7:0] == 0x19
+    c1_dbg = await drv.rd_csr(CSR_C1_DBG)
+    exp_c1_pc = (0x30 + labels_c1["halt1"]) & 0xFF
+    assert (c1_dbg & 0xFF) == exp_c1_pc, f"Expected C1_DBG PC=0x{exp_c1_pc:02X}, got 0x{c1_dbg & 0xFF:02X}"
+    assert ((c1_dbg >> 8) & 0xFF) == 0x19, f"Expected C1_DBG X[7:0]=0x19, got 0x{(c1_dbg >> 8) & 0xFF:02X}"
+
+    # Check PIN_OWNER routing & Hi-Z enforcement on uio_oe and uio_out:
+    # - uio[0] (00 Hi-Z):      oe=0, out=0
+    # - uio[1] (01 Core 0):    oe=1, out=1
+    # - uio[2] (10 Core 1):    oe=1, out=1
+    # - uio[3] (11 Resv/Hi-Z): oe=0, out=0
+    # - uio[4] (10 Core 1):    oe=1, out=0
+    # - uio[5] (10 Core 1):    oe=1, out=1
+    # - uio[6] (00 Hi-Z):      oe=0, out=0
+    # - uio[7] (10 Core 1 OD): oe=1, out=0 (side_pindir=1 + SIDE 0)
+    exp_oe = 0b1011_0110  # 0xB6
+    exp_out = 0b0010_0110  # 0x26
+    assert int(dut.uio_oe.value) == exp_oe, (
+        f"PIN_OWNER / Core 1 uio_oe mismatch: expected 0x{exp_oe:02X}, got 0x{int(dut.uio_oe.value):02X}"
+    )
+    assert int(dut.uio_out.value) == exp_out, (
+        f"PIN_OWNER / Core 1 uio_out mismatch: expected 0x{exp_out:02X}, got 0x{int(dut.uio_out.value):02X}"
+    )
+
+    rx1 = await drv.pop_rx(1, 2)
+    await drv.wr_csr(CSR_GLOBAL_CTRL, 0)
+
+    assert rx1 == [rotr8(0x61, 5), bitrev16(0x056A)], (
+        f"Core 1 RX FIFO mismatch: expected {[hex(rotr8(0x61, 5)), hex(bitrev16(0x056A))]}, got {[hex(w) for w in rx1]}"
+    )
+    wptr = await drv.rd_csr(CSR_CAP_WPTR)
+    tags = [ev["payload"] for ev in decode_capture(await drv.rd_cap(wptr))]
+    assert tags == [0xC1], f"Core 1 CAP tags mismatch: {[hex(t) for t in tags]}"
