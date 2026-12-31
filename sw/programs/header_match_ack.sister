@@ -1,0 +1,54 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — Closed-Loop `JMP X != Y` Live Header-Match ACK-Drop Responder
+;
+; Pin Assignment (Open-Drain Responder on 2-Wire Synchronous Bus):
+;   uio[0] : SDA  (out_base=0, set_base=0, in_base=0, out_w=1, set_w=1, out_od=1)
+;   uio[1] : SCL  (external master clock input)
+;
+; Operation:
+;   1. At startup, PULLs expected 8-bit target header/address `0x00HH` into `Y`.
+;   2. Detects START condition (`SDA` falling while `SCL == 1`) and shifts in 8 live
+;      header bits MSB-first (`shift_dir = 0`) on `SCL` rising edges into `ISR`.
+;   3. Immediately after the 8th `SCL` falling edge, copies `MOV X, ISR` and executes
+;      `JMP X != Y, drop_ack` in real time before the 9th `SCL` rising edge:
+;        - Match (`X == Y`)    : Pulls `SDA = 0` (in-frame ACK), logs `CAP 0xA1`, pushes header.
+;        - Mismatch (`X != Y`) : Leaves `SDA = Hi-Z` (drops ACK -> NACK=1), logs `CAP 0xD0`.
+
+    SET PINS, 1             ; Release open-drain SDA=Hi-Z
+    SET PINDIRS, 1          ; Enable SDA router channel (out_od=1)
+    PULL                    ; Load expected 8-bit header (0x00HH) from TX FIFO
+    MOV Y, OSR              ; Latch expected target header into Y
+frame_wait:
+    WAIT 0, PIN, 0          ; Wait for START condition (SDA 1->0 while bus idle)
+    WAIT 0, PIN, 1          ; Wait for START SCL 1->0
+    SET X, 7                ; Shift 8 live header bits MSB-first
+hdr_loop:
+    WAIT 1, PIN, 1          ; Wait for SCL rising edge
+    IN PINS, 1              ; Sample live SDA header bit into ISR[7:0]
+    WAIT 0, PIN, 1          ; Wait for SCL falling edge
+    JMP X--, hdr_loop       ; Loop for all 8 header bits
+    MOV X, ISR              ; Copy live 8-bit received header into X
+    JMP X != Y, drop_ack    ; Closed-loop real-time compare against target in Y!
+    ; Header matched (X == Y): drive in-frame ACK (SDA = 0) during 9th clock
+    SET PINS, 0             ; Pull open-drain SDA low for ACK
+    CAP 0xA1                ; Stamp matched-header ACK tag
+    WAIT 1, PIN, 1          ; 9th SCL rising edge (master samples live ACK=0)
+    WAIT 0, PIN, 1          ; 9th SCL falling edge
+    JMP finish_match        ; Skip backward branch trampoline
+to_frame_wait:
+    JMP frame_wait          ; Trampoline back to frame_wait
+finish_match:
+    SET PINS, 1             ; Release SDA=Hi-Z after 9th clock
+    PUSH                    ; Push matched 8-bit header (0x00HH) to RX FIFO & clear ISR
+wait_stop:
+    WAIT 1, PIN, 1          ; Wait for STOP setup (SCL rises 0->1 while master holds SDA=0)
+    WAIT 1, PIN, 0          ; Wait for STOP completion (SDA rises 0->1 while SCL==1)
+    JMP to_frame_wait
+drop_ack:
+    ; Header mismatch (X != Y): withhold/drop ACK (SDA remains Hi-Z = 1)
+    SET PINS, 1             ; Keep SDA=Hi-Z (ACK dropped -> NACK on wire)
+    CAP 0xD0                ; Stamp non-matching header ACK-drop tag
+    MOV ISR, NULL           ; Clear rejected header from ISR
+    WAIT 1, PIN, 1          ; 9th SCL rising edge (master samples dropped ACK / NACK=1)
+    WAIT 0, PIN, 1          ; 9th SCL falling edge
+    JMP wait_stop

@@ -1,0 +1,33 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — 8N1 UART Receiver with Center Sampling & Stop-Bit Framing Check
+;
+; CSR Configuration:
+;   PIN_CFG1 : in_base = 1 (uio[1]), jmp_pin = 1 (uio[1])
+;   PIN_CFG2 : shift_dir = 1 (LSB-first)
+;   CLKDIV   : Matches paired UART transmitter (8 core ticks per bit)
+;
+; RX FIFO Format:
+;   Valid frames are right-aligned via `IN ZERO, 8` and pushed as 0x00XX.
+;   Corrupted frames (Stop bit == 0) are discarded from ISR without pushing.
+;
+; Fault Detection:
+;   CAP 0xF1      : Emitted when sampled Stop bit is 0 (framing fault detected).
+;   IRQ[0] = 1    : Asserted via `SET IRQ_SET, 0` on framing fault.
+
+rx_start:
+    WAIT 0, PIN, 1          ; Wait indefinitely for Start bit falling edge on uio[1] (tick 0)
+    SET X, 7 [10]           ; Delay 11 ticks -> first sample lands at tick 12 (center of D0)
+rx_bit:
+    IN PINS, 1 [6]          ; Sample data bit at bit center (+4 ticks into 8-tick cell)
+    JMP X--, rx_bit         ; Loop 8 bits (D0..D7 sampled at ticks 12, 20, ..., 68)
+    JMP PIN, stop_ok        ; Sample Stop bit at tick 76 (center of Stop bit [72..79])
+    ; Framing fault path: Stop bit == 0
+    CAP 0xF1                ; Stamp UART framing-error tag into Passive Sniffer
+    SET IRQ_SET, 0          ; Assert shared IRQ[0] fault flag
+    MOV ISR, NULL           ; Discard corrupted byte and reset isr_cnt <= 0
+    WAIT 1, PIN, 1          ; Wait for line recovery to idle-high before re-arming
+    JMP rx_start
+stop_ok:
+    IN ZERO, 8              ; Right-align received byte from ISR[15:8] into ISR[7:0]
+    PUSH                    ; Push valid 0x00XX byte to RX FIFO (clears ISR)
+    JMP rx_start            ; Re-arm before tick 80 (supports zero-gap back-to-back frames)

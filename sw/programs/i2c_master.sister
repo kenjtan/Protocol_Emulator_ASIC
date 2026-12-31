@@ -1,0 +1,60 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — Open-Drain I2C Master with Slave Clock-Stretching Watchdog
+;
+; Pin Assignment (True Open-Drain — ZERO push-pull high drive):
+;   uio[0] : SDA  (out_base=0, set_base=0, in_base=0, out_w=1, set_w=1, out_od=1)
+;   uio[1] : SCL  (side_base=1, side_en=1, side_pindir=1)
+;
+; Open-Drain Hardware Mapping:
+;   out_od = 1      -> forces uio_out[0] = 0; logical 0 pulls low (oe=1), 1 releases Hi-Z (oe=0)
+;   side_pindir = 1 -> forces uio_out[1] = 0; SIDE 0 pulls low (oe=1), SIDE 1 releases Hi-Z (oe=0)
+;   NOTE: Every instruction where SCL must remain released high MUST specify `SIDE 1`.
+;
+; FIFO Format:
+;   TX FIFO : 16-bit `{addr7[6:0], rw_bit, data_byte[7:0]}` (MSB-first, shift_dir=0)
+;   RX FIFO : 16-bit `{14'b0, addr_nack, data_nack}` (0 = Slave ACK, 1 = Slave NACK)
+;
+; Capture Tags & IRQs:
+;   CAP 0x30   : Normal 2-byte I2C transaction (START + Addr + ACK + Data + ACK + STOP) done
+;   CAP 0xE4   : Slave clock-stretching exceeded CORE_TIMEOUT (`WAIT_TO` hardware abort)
+;   IRQ[2] = 1 : Asserted on clock-stretching timeout
+
+    SET PINS, 1 SIDE 1              ; Release SDA=Hi-Z and SCL=Hi-Z before enabling channel
+    SET PINDIRS, 1 SIDE 1           ; Enable SDA router channel (governed by out_od=1)
+    JMP idle_frame SIDE 1           ; Enter main transaction loop with bus idle-high
+stretch_to:
+    CAP 0xE4 SIDE 1                 ; Stamp I2C clock-stretch WAIT_TO timeout tag
+    SET IRQ_SET, 2 SIDE 1           ; Flag timeout in IRQ[2]
+    MOV ISR, NULL SIDE 1            ; Discard partial ACK bits in ISR
+    SET PINS, 1 SIDE 1              ; Release both SDA=Hi-Z and SCL=Hi-Z cleanly
+idle_frame:
+    PULL SIDE 1                     ; Stall idle (SDA=Hi-Z, SCL=Hi-Z) for next {addr_rw, data}
+    SET PINS, 0 SIDE 1 [2]          ; START condition: pull SDA 1->0 while SCL=1
+    SET Y, 1 SIDE 0 [2]             ; Pull SCL 1->0; Y=1 selects 2 bytes (address + data)
+byte_loop:
+    SET X, 7 SIDE 0                 ; 8 bits per byte, MSB-first
+bit_loop:
+    OUT PINS, 1 SIDE 0 [2]          ; Update open-drain SDA while SCL=0
+    NOP SIDE 1 [1]                  ; Release SCL=Hi-Z (2-tick sync turnaround margin)
+    WAIT_TO 1, PIN, 1 SIDE 1 [1]    ; Wait for SCL==1 (supports slave clock stretching!)
+    JMP TIMEOUT, stretch_to SIDE 1  ; Abort to fault handler if stretch >= CORE_TIMEOUT
+    JMP X--, bit_loop SIDE 0 [1]    ; Pull SCL 1->0 and repeat for all 8 bits
+    JMP ack_slot SIDE 0             ; Advance to 9th-clock ACK phase while SCL=0
+to_idle:
+    JMP idle_frame SIDE 1           ; Branch trampoline back to idle_frame (SCL=Hi-Z)
+to_stretch:
+    JMP stretch_to SIDE 1           ; Branch trampoline to timeout handler (SCL=Hi-Z)
+ack_slot:
+    SET PINS, 1 SIDE 0 [2]          ; Release SDA=Hi-Z while SCL=0 so Slave can pull ACK=0
+    NOP SIDE 1 [1]                  ; Release SCL=Hi-Z for 9th clock
+    WAIT_TO 1, PIN, 1 SIDE 1 [1]    ; Wait for SCL==1 on ACK clock (with stretch watchdog)
+    JMP TIMEOUT, to_stretch SIDE 1  ; Abort if slave stretches ACK clock past CORE_TIMEOUT
+    IN PINS, 1 SIDE 1               ; Sample Slave ACK (0) / NACK (1) into ISR
+    JMP Y--, byte_loop SIDE 0 [1]   ; Pull SCL 1->0 and loop for payload byte
+    ; STOP condition: transition SDA 0->1 while SCL==1
+    SET PINS, 0 SIDE 0 [2]          ; Pull SDA=0 while SCL=0
+    SET PINS, 0 SIDE 1 [2]          ; Release SCL=Hi-Z while holding SDA=0
+    SET PINS, 1 SIDE 1 [2]          ; Release SDA=Hi-Z while SCL=1 (STOP!)
+    PUSH SIDE 1                     ; Push 2-bit {addr_nack, data_nack} word to RX FIFO
+    CAP 0x30 SIDE 1                 ; Stamp normal I2C transaction completion tag
+    JMP to_idle SIDE 1

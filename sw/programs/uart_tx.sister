@@ -1,0 +1,26 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — 8N1 UART Transmitter (8 core ticks per bit)
+;
+; CSR Configuration:
+;   PIN_CFG1 : out_base = TX_PIN, set_base = TX_PIN
+;   PIN_CFG2 : shift_dir = 1 (LSB-first), out_w = 00 (1 pin), set_w = 00 (1 pin)
+;   CLKDIV   : >= 2 (e.g. CLKDIV=6 -> 48 sys-clks/bit = 1.25 Mbps at 60 MHz)
+;
+; TX FIFO Format:
+;   16-bit word 0x00XX where bits [7:0] hold the 8-bit UART payload (LSB sent first).
+;
+; Capture Tags:
+;   CAP 0x10 : Emitted during the Stop bit of each transmitted 8N1 frame.
+
+    SET PINS, 1             ; Preload TX output latch high (idle mark) before enabling OE
+    SET PINDIRS, 1 [7]      ; Enable push-pull output on TX pin and hold 1 bit-time idle
+tx_idle:
+    PULL                    ; Stall with TX=1 (mark) until host pushes next byte
+    SET X, 7                ; 8 data bits (7..0 -> 8 iterations)
+    SET PINS, 0 [7]         ; Start bit (0) for 8 core ticks
+bit_loop:
+    OUT PINS, 1 [6]         ; Shift 1 bit LSB-first onto TX pin (7 ticks)
+    JMP X--, bit_loop       ; Loop 8 bits (1 tick -> exact 8 ticks/bit)
+    SET PINS, 1 [6]         ; Stop bit (1) for 7 ticks
+    CAP 0x10                ; Stamp frame-transmitted CAP tag (8th tick of Stop bit)
+    JMP tx_idle             ; Return for next frame (>= 9 ticks Stop/mark guaranteed)

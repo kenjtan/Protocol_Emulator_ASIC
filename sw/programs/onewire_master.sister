@@ -1,0 +1,79 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — Dallas/Maxim Overdrive 1-Wire Master (Reset/Presence + Write/Read Byte)
+;
+; Pin Assignment (Single-Wire Open-Drain Bus):
+;   uio[0] : DQ (out_base=0, set_base=0, in_base=0, jmp_pin=0, out_w=1, set_w=1, out_od=1)
+;
+; CSR Configuration:
+;   PIN_CFG1 : 0x0000 (all bases & jmp_pin on uio[0])
+;   PIN_CFG2 : shift_dir=1 (LSB-first), out_od=1 (true open-drain on DQ)
+;   CLKDIV   : 6 (100 ns = 0.1 us per core tick at 60 MHz -> exact Overdrive 1-Wire timing!)
+;
+; Overdrive Timing Profile (at 0.1 us / tick):
+;   - Reset Low Pulse     : 48.0 us (30 * 16 = 480 ticks)
+;   - Presence Sample     : +8.0 us after release (80 ticks), recovery +40.0 us (400 ticks)
+;   - Write-1 / Write-0   : 1.0 us low initiation + 6.0 us bit value + 1.7 us recovery
+;   - Read-Bit Time Slot  : 1.0 us low initiation + release & sample at ~1.8 us + 6.4 us recovery
+;
+; FIFO Format:
+;   TX FIFO : 8-bit command in OSR[7:0] (`0x00CC`, e.g. `0x0033` Read ROM)
+;   RX FIFO : 8-bit response byte from 1-Wire slave right-aligned in `0x00RR`
+;
+; Capture Tags & IRQs:
+;   CAP 0x10   : Slave Presence pulse detected on DQ
+;   CAP 0x11   : 1-Wire Write-Command + Read-Byte sequence completed
+;   CAP 0x1E   : Fault — no Slave Presence pulse detected (aborts transfer, sets IRQ[3])
+
+    SET PINS, 1             ; Release open-drain DQ=Hi-Z
+    SET PINDIRS, 1          ; Enable DQ router channel (governed by out_od=1)
+ow_idle:
+    PULL                    ; Wait for 8-bit 1-Wire command in OSR[7:0]
+    SET Y, 29               ; 30 * 16 = 480 ticks (48.0 us Overdrive Reset low pulse)
+rst_low:
+    SET PINS, 0 [14]        ; Pull DQ low (15 ticks)
+    JMP Y--, rst_low        ; Loop (1 tick -> 16 ticks/iter)
+    SET PINS, 1             ; Release DQ=Hi-Z
+    SET Y, 4                ; 5 * 16 = 80 ticks (8.0 us delay to Presence sample window)
+pres_wait:
+    NOP [14]
+    JMP Y--, pres_wait
+    JMP PIN, no_presence    ; If DQ==1, no slave pulled Presence pulse -> abort!
+    CAP 0x10                ; Presence pulse (DQ==0) detected!
+    SET Y, 24               ; 25 * 16 = 400 ticks (40.0 us remainder of Presence slot)
+    JMP pres_rec
+no_presence:
+    CAP 0x1E                ; Stamp missing-presence fault tag
+    SET IRQ_SET, 3          ; Assert shared IRQ[3] missing-device flag
+re_idle_top:
+    JMP ow_idle
+pres_rec:
+    NOP [14]
+    JMP Y--, pres_rec
+    ; Write 8 command bits (LSB-first)
+    SET X, 7
+wr_slot:
+    SET PINS, 0 [9]         ; 1.0 us low slot-initiation pulse
+    OUT PINS, 1 [14]        ; Drive LSB (0 holds DQ low; 1 releases DQ Hi-Z) for ~6.0 us
+    NOP [15]
+    NOP [15]
+    NOP [11]
+    SET PINS, 1 [15]        ; Release DQ=Hi-Z inter-slot recovery (~1.7 us)
+    JMP X--, wr_slot
+    JMP start_rd            ; Skip backward branch trampoline
+re_idle_mid:
+    JMP re_idle_top
+start_rd:
+    ; Read 8 response bits from slave (LSB-first)
+    SET X, 7
+rd_slot:
+    SET PINS, 0 [9]         ; 1.0 us low read-slot initiation pulse
+    SET PINS, 1 [7]         ; Release DQ=Hi-Z and wait 0.8 us into slave sample window
+    IN PINS, 1 [15]         ; Sample DQ at ~1.8 us from falling edge
+    NOP [15]
+    NOP [15]
+    NOP [14]                ; Complete read slot + recovery (~8.3 us total slot)
+    JMP X--, rd_slot
+    IN ZERO, 8              ; Right-align 8 read bits from ISR[15:8] into ISR[7:0]
+    PUSH                    ; Push 0x00RR slave response byte to RX FIFO
+    CAP 0x11                ; Stamp 1-Wire transaction complete tag
+    JMP re_idle_mid

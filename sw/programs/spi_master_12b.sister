@@ -1,0 +1,38 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — 12-Bit SPI Mode 0 Master (CPOL=0, CPHA=0, MSB-First, Full-Duplex)
+;
+; Pin Assignment (uio[3:0]):
+;   uio[0] : MOSI  (out_base = 0, out_w = 00 [1 pin])
+;   uio[1] : SCLK  (side_base = 1, side_en = 1, side_pindir = 0)
+;   uio[2] : CS_N  (set_base = 1, set_w = 01 [2 pins: uio[2]=CS_N, uio[1]=overridden by SIDE])
+;   uio[3] : MISO  (in_base = 3, external slave output)
+;
+; CSR Configuration:
+;   PIN_CFG1 : out_base=0, set_base=1, side_base=1, in_base=3
+;   PIN_CFG2 : shift_dir=0 (MSB-first), side_en=1, side_pindir=0, out_w=1, set_w=2
+;   CLKDIV   : >= 8 recommended for 2-FF MISO sync round-trip margin
+;
+; FIFO Alignment:
+;   TX FIFO  : 12-bit word left-aligned in OSR[15:4] (`(word12 & 0xFFF) << 4`)
+;   RX FIFO  : 12-bit word right-aligned in ISR[11:0] (`0x0XXX`)
+;
+; Capture Tags:
+;   CAP 0x20 : Emitted upon completion of each 12-bit full-duplex SPI transaction.
+
+    SET PINS, 2 SIDE 0          ; Preload CS_N=1, SCLK=0 before enabling pin directions
+    SET PINDIRS, 3 SIDE 0       ; Enable push-pull outputs on CS_N (uio[2]) and SCLK (uio[1])
+    MOV OSR, ~NULL SIDE 0       ; Load 0xFFFF into OSR
+    OUT PINDIRS, 1 SIDE 0 [1]   ; Enable push-pull output on MOSI (uio[0])
+frame_loop:
+    PULL SIDE 0                 ; Wait for 12-bit TX word in OSR[15:4] (CS_N=1, SCLK=0)
+    SET X, 11 SIDE 0            ; 12 bits (11..0)
+    SET PINS, 0 SIDE 0 [1]      ; Assert CS_N=0 with SCLK=0 setup window
+bit_loop:
+    OUT PINS, 1 SIDE 0 [1]      ; Shift MSB onto MOSI on SCLK=0 (2 ticks low)
+    IN PINS, 1 SIDE 1           ; Sample MISO and drive SCLK=1 rising edge (1st tick high)
+    JMP X--, bit_loop SIDE 1    ; Hold SCLK=1 (2nd tick high -> 50% duty), repeat 12 bits
+    NOP SIDE 0 [1]              ; Return SCLK=0 while holding CS_N=0 (trailing hold)
+    SET PINS, 2 SIDE 0 [1]      ; Deassert CS_N=1 with SCLK=0
+    PUSH SIDE 0                 ; Push 12-bit received word (0x0XXX) to RX FIFO
+    CAP 0x20 SIDE 0             ; Stamp 12-bit SPI transaction complete tag
+    JMP frame_loop SIDE 0

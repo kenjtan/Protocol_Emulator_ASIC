@@ -1,0 +1,31 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — On-Chip 12-Bit SPI Frame & Early-CS_N Fault Monitor
+;
+; Runs concurrently on Core 1 to monitor uio[2] (CS_N) and uio[1] (SCLK):
+;   PIN_CFG1 : in_base = 1, jmp_pin = 2 (CS_N)
+;   CLKDIV   : 2 (30 MHz oversampling monitor)
+;   TIMEOUT  : > 1 SCLK period in Core 1 ticks (e.g. 96 ticks when Master CLKDIV=16)
+;
+; Capture Tags & IRQs:
+;   CAP 0x2C   : Valid 12-clock SPI frame observed before CS_N deassertion
+;   CAP 0xEE   : Early CS_N deassertion / runt frame fault detected (< 12 clocks)
+;   IRQ[1] = 1 : Asserted on early CS_N fault
+
+mon_idle:
+    WAIT 0, PIN, 2              ; Wait for CS_N falling edge (SPI frame start)
+    SET X, 11                   ; Expect 12 SCLK pulses while CS_N == 0
+clk_loop:
+    WAIT_TO 1, PIN, 1           ; Wait for SCLK rising edge (times out if CS_N ended frame)
+    JMP TIMEOUT, cs_fault       ; SCLK stopped pulsing before 12 bits -> early CS_N fault!
+    JMP PIN, cs_fault           ; CS_N already high at SCLK rise -> early CS_N fault!
+    WAIT_TO 0, PIN, 1           ; Wait for SCLK falling edge
+    JMP TIMEOUT, cs_fault       ; SCLK hung high -> fault!
+    JMP X--, clk_loop           ; Count all 12 SCLK cycles
+    WAIT 1, PIN, 2              ; Wait for normal CS_N rising edge after 12th bit
+    CAP 0x2C                    ; Stamp valid 12-bit frame observed
+    JMP mon_idle
+cs_fault:
+    CAP 0xEE                    ; Stamp early-CS_N fault detected tag
+    SET IRQ_SET, 1              ; Raise shared IRQ[1] fault alert
+    WAIT 1, PIN, 2              ; Ensure CS_N is idle-high before re-arming
+    JMP mon_idle

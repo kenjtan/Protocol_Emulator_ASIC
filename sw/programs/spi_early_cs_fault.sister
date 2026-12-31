@@ -1,0 +1,24 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — 12-Bit SPI Mode 0 Master with Early CS_N Deassertion Fault Injection
+;
+; Identical pinout/CSR configuration to `spi_master_12b.sister`, except `CS_N` is
+; prematurely deasserted high after only 7 SCLK pulses (aborting the 12-bit frame)
+; and `CAP 0xB1` is stamped at the fault-injection cycle.
+
+    SET PINS, 2 SIDE 0          ; Preload CS_N=1, SCLK=0
+    SET PINDIRS, 3 SIDE 0       ; Enable outputs on CS_N (uio[2]) and SCLK (uio[1])
+    MOV OSR, ~NULL SIDE 0       ; OSR = 0xFFFF
+    OUT PINDIRS, 1 SIDE 0 [1]   ; Enable output on MOSI (uio[0])
+fault_loop:
+    PULL SIDE 0                 ; Pop left-aligned word into OSR
+    SET X, 6 SIDE 0             ; Only 7 bits (6..0) instead of 12 -> runt SPI frame!
+    SET PINS, 0 SIDE 0 [1]      ; Assert CS_N=0, SCLK=0
+runt_bit:
+    OUT PINS, 1 SIDE 0 [1]      ; Drive MOSI while SCLK=0
+    IN PINS, 1 SIDE 1           ; Sample MISO on SCLK rising edge
+    JMP X--, runt_bit SIDE 1    ; Hold SCLK=1 for 2nd tick, stop after 7 clocks
+    NOP SIDE 0                  ; Return SCLK=0
+    SET PINS, 2 SIDE 0          ; FAULT: Prematurely deassert CS_N=1 after 7 of 12 bits!
+    CAP 0xB1 SIDE 0             ; Stamp early-CS_N fault-injection CAP tag
+    MOV ISR, NULL SIDE 0 [3]    ; Discard partial 7-bit ISR and hold inter-frame idle
+    JMP fault_loop SIDE 0

@@ -1,0 +1,32 @@
+; SPDX-License-Identifier: Apache-2.0
+; SISTER v1.2.2 — 8N1 UART Transmitter with Deterministic Bad Stop-Bit Fault Injection
+;
+; CSR Configuration:
+;   PIN_CFG1 : out_base = TX_PIN, set_base = TX_PIN
+;   PIN_CFG2 : shift_dir = 1 (LSB-first), out_w = 00 (1 pin), set_w = 00 (1 pin)
+;   CLKDIV   : Matches paired UART receiver (8 core ticks per bit)
+;
+; TX FIFO Format:
+;   bits [7:0] : 8-bit UART payload (LSB sent first)
+;   bits [9:8] : 2'b11 (0x03XX) -> normal valid Stop bit (1)
+;                2'b00 (0x00XX) -> injected bad Stop bit (0, framing error) + CAP 0xE0
+;
+; Capture Tags:
+;   CAP 0xE0 : Emitted at the exact cycle a corrupted Stop bit (0) fault is injected.
+
+    SET PINS, 1             ; Preload TX output latch high (idle mark) before enabling OE
+    SET PINDIRS, 1 [7]      ; Enable push-pull output on TX pin and hold idle mark
+tx_idle:
+    PULL                    ; Stall idle-high until next frame descriptor arrives
+    SET X, 7                ; 8 data bits
+    SET PINS, 0 [7]         ; Start bit (0) for exact 8 ticks
+bit_loop:
+    OUT PINS, 1 [6]         ; Drive data bit [0..7] for 7 ticks
+    JMP X--, bit_loop       ; Loop 8 bits (1 tick -> exact 8 ticks/bit)
+    OUT PINS, 1 [6]         ; Drive programmable Stop bit (OSR[8]) on exact bit boundary
+    OUT X, 1                ; Shift fault-flag bit (OSR[9]: 1=valid, 0=bad stop) into X
+    JMP X--, stop_done      ; If valid stop (X==1), skip fault tag
+    CAP 0xE0                ; Bad stop-bit injected! Stamp CAP 0xE0 into Capture SRAM
+stop_done:
+    SET PINS, 1 [7]         ; Restore idle mark (1) for 1 full bit-time recovery
+    JMP tx_idle
